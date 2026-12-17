@@ -1,0 +1,89 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Tool functions for the Premier League predictor agent (invoked via lambda:InvokeFunction).
+
+Parameters:
+  FunctionPrefix:
+    Type: String
+    Default: pl-tools-
+    Description: Prefix for function names. Must match TOOL_FN_PREFIX in the backend.
+  LogRetentionDays:
+    Type: Number
+    Default: 14
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [arm64]
+    MemorySize: 512
+    Timeout: 20
+    CodeUri: lambdas/
+    Environment:
+      Variables:
+        CACHE_TTL_SECONDS: "3600"
+
+Resources:
+  WebSearchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${FunctionPrefix}web_search"
+      Handler: web_search.handler
+      Description: Live DuckDuckGo search for Premier League news
+
+  TeamStatsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${FunctionPrefix}team_stats"
+      Handler: team_stats.handler
+      Description: Elo, FPL strength and squad summary per team
+
+  PlayerStatsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${FunctionPrefix}player_stats"
+      Handler: player_stats.handler
+      Description: Top players by FPL / xG metric
+
+  WebSearchLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${WebSearchFunction}"
+      RetentionInDays: !Ref LogRetentionDays
+
+  TeamStatsLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${TeamStatsFunction}"
+      RetentionInDays: !Ref LogRetentionDays
+
+  PlayerStatsLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${PlayerStatsFunction}"
+      RetentionInDays: !Ref LogRetentionDays
+
+  # Attach this to the IAM user/role the FastAPI backend runs as.
+  ToolInvokerPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      Description: Allows invoking only the predictor tool Lambdas
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource:
+              - !GetAtt WebSearchFunction.Arn
+              - !GetAtt TeamStatsFunction.Arn
+              - !GetAtt PlayerStatsFunction.Arn
+
+Outputs:
+  WebSearchFunctionName:
+    Value: !Ref WebSearchFunction
+  TeamStatsFunctionName:
+    Value: !Ref TeamStatsFunction
+  PlayerStatsFunctionName:
+    Value: !Ref PlayerStatsFunction
+  ToolInvokerPolicyArn:
+    Description: Attach to the backend's IAM identity
+    Value: !Ref ToolInvokerPolicy
