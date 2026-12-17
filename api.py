@@ -2,6 +2,7 @@ import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
 from slowapi import Limiter, _rate_limit_exceeded_handler
@@ -79,9 +80,18 @@ class TeamStanding(BaseModel):
     team: str
     explanation: str
 
+class ToolTraceEntry(BaseModel):
+    tool: str
+    args: Any = None
+    mode: str
+    ok: bool
+    error: Optional[str] = None
+    latency_ms: int
+
 class PredictResponse(BaseModel):
     standings: Optional[List[TeamStanding]] = None
     error: Optional[str] = None
+    tool_trace: Optional[List[ToolTraceEntry]] = None
     raw: Optional[Any] = None
 
 @app.post("/api/predict", response_model=PredictResponse)
@@ -90,11 +100,13 @@ async def predict(request: Request, body: PredictRequest):
     if not predictor:
         raise HTTPException(status_code=500, detail="Predictor not initialized")
     
-    # Note: predictor.predict_table is synchronous.
-    report = predictor.predict_table(body.query)
-    
+    # predict_table is synchronous and makes several network calls (Ollama + tools),
+    # so run it in a worker thread to keep the event loop free.
+    report = await run_in_threadpool(predictor.predict_table, body.query)
+    trace = report.get("tool_trace")
+
     # Check if report contains an error
     if "error" in report:
-        return PredictResponse(error=report["error"], raw=report)
-        
-    return PredictResponse(standings=report.get("standings", []), raw=report)
+        return PredictResponse(error=report["error"], tool_trace=trace, raw=report)
+
+    return PredictResponse(standings=report.get("standings", []), tool_trace=trace, raw=report)

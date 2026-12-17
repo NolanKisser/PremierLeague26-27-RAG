@@ -50,4 +50,52 @@ To move beyond mock data, you can collect real-world data using the following me
    ```
 
 4. **Ensure Ollama is running**:
-   Make sure you have Ollama installed and a model available (e.g., `llama3`) running locally to process the predictions.
+   Make sure you have Ollama installed and a **tool-calling** model available (default `llama3.1`; `qwen2.5` also works — the original `llama3` does not support tools and falls back to a single web search). Override with `OLLAMA_MODEL`.
+
+## Tool Calling on AWS Lambda
+
+The predictor runs an agent loop against Ollama's `/api/chat`: the model chooses which tools to call, the backend executes them, and the results are fed back until the model is ready to emit the final 20-team JSON.
+
+| Tool | Lambda handler | What it returns |
+|---|---|---|
+| `web_search` | `lambdas/web_search.py` | Live DuckDuckGo results (title, snippet, url) |
+| `team_stats` | `lambdas/team_stats.py` | Elo / FPL strength, squad summary, unavailable players (omit `team` for all 20) |
+| `player_stats` | `lambdas/player_stats.py` | Top-N players by points, form, xG, xA, … filtered by team/position |
+
+- Tool schemas: `tools/schemas.py` · dispatcher: `tools/registry.py`
+- Every tool uses one contract: input `{"args": {...}}` → output `{"ok": bool, "result": ..., "error": str|null}`
+- `/api/predict` responses include a `tool_trace` (tool, args, ok, latency) for debugging.
+
+### Environment variables
+
+| Var | Default | Meaning |
+|---|---|---|
+| `TOOLS_MODE` | `local` | `local` runs the handlers in-process (no AWS needed); `lambda` invokes the deployed functions via boto3 |
+| `TOOL_FN_PREFIX` | `pl-tools-` | Function name prefix — must match the stack's `FunctionPrefix` |
+| `AWS_REGION` | — | Region of the deployed stack |
+| `OLLAMA_MODEL` / `OLLAMA_URL` | `llama3.1` / `http://localhost:11434` | LLM settings |
+| `MAX_TOOL_STEPS` | `6` | Max tool-calling rounds per prediction |
+
+### Deploy (AWS SAM)
+
+```bash
+sam build                     # add --use-container if native wheels fail to build on Windows
+sam deploy --guided           # stack name e.g. pl-tools; accept FunctionPrefix=pl-tools-
+```
+
+Then attach the stack output `ToolInvokerPolicyArn` (allows only `lambda:InvokeFunction` on the three tools) to the IAM user/role the backend runs as, and start the API in Lambda mode:
+
+```bash
+export TOOLS_MODE=lambda AWS_REGION=us-east-1
+uvicorn api:app --reload
+```
+
+### Testing
+
+```bash
+python tests/test_tools.py                                   # local handlers + mocked Lambda + mocked agent loop
+sam local invoke TeamStatsFunction -e events/team_stats.json # packaged function, locally in Docker
+aws lambda invoke --function-name pl-tools-team_stats \
+  --cli-binary-format raw-in-base64-out \
+  --payload '{"args":{"team":"Chelsea"}}' out.json           # deployed function
+```
